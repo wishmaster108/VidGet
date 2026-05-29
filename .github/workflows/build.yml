@@ -1,0 +1,185 @@
+name: Build VidGet (Windows + Linux + Mac)
+
+on:
+  push:
+    tags:
+      - 'v*'          # triggers on: git tag v1.3.0 && git push --tags
+  workflow_dispatch:  # also allows manual trigger from GitHub UI
+
+jobs:
+
+  # ── Windows ──────────────────────────────────────────────────────────────────
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install customtkinter yt-dlp pillow imageio-ffmpeg pyinstaller
+
+      - name: Build EXE
+        run: |
+          pyinstaller --onedir --windowed --noconsole --name VidGet `
+            --hidden-import customtkinter `
+            --hidden-import PIL --hidden-import yt_dlp --hidden-import imageio_ffmpeg `
+            --collect-all customtkinter --collect-all imageio_ffmpeg `
+            -y --clean main.py
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build Installer
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+
+      - name: Upload Windows Installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: VidGet-Windows
+          path: installer_output/VidGet_Setup_*.exe
+
+  # ── Linux ─────────────────────────────────────────────────────────────────────
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-tk libglib2.0-0 fuse libfuse2
+
+      - name: Install Python packages
+        run: pip install customtkinter yt-dlp pillow imageio-ffmpeg pyinstaller
+
+      - name: Build Linux binary
+        run: |
+          pyinstaller --onedir --windowed --name VidGet \
+            --hidden-import customtkinter \
+            --hidden-import PIL --hidden-import yt_dlp --hidden-import imageio_ffmpeg \
+            --collect-all customtkinter --collect-all imageio_ffmpeg \
+            -y --clean main.py
+
+      - name: Download appimagetool
+        run: |
+          wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage -O appimagetool
+          chmod +x appimagetool
+
+      - name: Build AppImage
+        run: |
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications
+          mkdir -p AppDir/usr/share/icons/hicolor/256x256/apps
+          cp -r dist/VidGet/* AppDir/usr/bin/
+
+          cat > AppDir/VidGet.desktop << 'EOF'
+          [Desktop Entry]
+          Name=VidGet
+          Exec=VidGet
+          Icon=vidget
+          Type=Application
+          Categories=Network;Video;AudioVideo;
+          Comment=Universal Video Downloader
+          EOF
+
+          cp AppDir/VidGet.desktop AppDir/usr/share/applications/
+
+          python3 -c "
+          from PIL import Image, ImageDraw
+          img = Image.new('RGBA', (256,256), '#1976D2')
+          d = ImageDraw.Draw(img)
+          d.ellipse([30,30,226,226], fill='#42A5F5')
+          img.save('AppDir/usr/share/icons/hicolor/256x256/apps/vidget.png')
+          "
+          cp AppDir/usr/share/icons/hicolor/256x256/apps/vidget.png AppDir/.DirIcon
+
+          cat > AppDir/AppRun << 'APPRUN'
+          #!/bin/bash
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          exec "${HERE}/usr/bin/VidGet" "$@"
+          APPRUN
+          chmod +x AppDir/AppRun
+
+          ARCH=x86_64 ./appimagetool AppDir VidGet-Linux-x86_64.AppImage
+
+      - name: Upload Linux AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: VidGet-Linux
+          path: VidGet-Linux-x86_64.AppImage
+
+  # ── macOS ─────────────────────────────────────────────────────────────────────
+  build-mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install customtkinter yt-dlp pillow imageio-ffmpeg pyinstaller
+
+      - name: Build macOS .app
+        run: |
+          pyinstaller --onedir --windowed --name VidGet \
+            --hidden-import customtkinter \
+            --hidden-import PIL --hidden-import yt_dlp --hidden-import imageio_ffmpeg \
+            --collect-all customtkinter --collect-all imageio_ffmpeg \
+            --osx-bundle-identifier com.vidget.app \
+            -y --clean main.py
+
+      - name: Create DMG installer
+        run: |
+          # Create DMG from .app bundle
+          mkdir -p dmg_tmp
+          cp -r "dist/VidGet.app" dmg_tmp/
+          ln -s /Applications dmg_tmp/Applications
+
+          hdiutil create -volname "VidGet" \
+            -srcfolder dmg_tmp \
+            -ov -format UDZO \
+            VidGet-macOS.dmg
+
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: VidGet-macOS
+          path: VidGet-macOS.dmg
+
+  # ── Release (runs after all builds) ──────────────────────────────────────────
+  release:
+    needs: [build-windows, build-linux, build-mac]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: VidGet ${{ github.ref_name }}
+          body: |
+            ## VidGet ${{ github.ref_name }}
+
+            ### Download for your platform:
+            | Platform | File | Notes |
+            |----------|------|-------|
+            | Windows  | `VidGet_Setup_*.exe` | Run installer, no Python needed |
+            | Linux    | `VidGet-Linux-x86_64.AppImage` | `chmod +x` then run |
+            | macOS    | `VidGet-macOS.dmg` | Open DMG, drag to Applications |
+
+            **No Python, no yt-dlp, no ffmpeg installation needed — everything bundled!**
+          files: |
+            VidGet-Windows/*.exe
+            VidGet-Linux/*.AppImage
+            VidGet-macOS/*.dmg

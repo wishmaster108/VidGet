@@ -1,0 +1,10 @@
+build/
+dist/
+AppDir/
+__pycache__/
+*.pyc
+*.spec
+appimagetool
+installer_output/
+*.egg-info/
+.vidget/
